@@ -30,7 +30,9 @@ final class ScanCacheTest extends TestCase
     {
         $this->createCsvDirectory();
         $this->putCsv('author.csv', self::AUTHORS);
-        $this->pool = new ArrayAdapter(storeSerialized: true);
+        // Values are stored serialized by default ($storeSerialized in 7.4, renamed $deepClone in 8.x: don't name it),
+        // so a scan that doesn't survive serialize() fails here as it would in a real pool.
+        $this->pool = new ArrayAdapter();
     }
 
     protected function tearDown(): void
