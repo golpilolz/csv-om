@@ -1,4 +1,4 @@
-# csv-om
+# <img src="docs/icon.svg" width="48" height="48" alt="" align="center"> csv-om
 
 [![Tests](https://github.com/golpilolz/csv-om/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/golpilolz/csv-om/actions/workflows/tests.yml?query=branch%3Amain)
 
