@@ -63,7 +63,8 @@ jobs:
             symfony/yaml:"${{ matrix.symfony }}"
           # Dev dependencies too (--dev keeps them in require-dev), or they float to the latest major.
           composer require --dev --no-update --no-interaction \
-            symfony/cache:"${{ matrix.symfony }}"
+            symfony/cache:"${{ matrix.symfony }}" \
+            symfony/string:"${{ matrix.symfony }}"
 
       - name: Install dependencies
         uses: ramsey/composer-install@v3
