@@ -61,6 +61,9 @@ jobs:
             symfony/dependency-injection:"${{ matrix.symfony }}" \
             symfony/http-kernel:"${{ matrix.symfony }}" \
             symfony/yaml:"${{ matrix.symfony }}"
+          # Dev dependencies too (--dev keeps them in require-dev), or they float to the latest major.
+          composer require --dev --no-update --no-interaction \
+            symfony/cache:"${{ matrix.symfony }}"
 
       - name: Install dependencies
         uses: ramsey/composer-install@v3
