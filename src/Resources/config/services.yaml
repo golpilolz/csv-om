@@ -30,6 +30,9 @@ services:
       $eventManager: '@golpilolz_csv_om.event_manager'
       # Set by RepositoryPass.
       $repositoryLocator: ~
+      # Set from the bundle configuration by the extension.
+      $maxCachedCells: 250000
+      $cache: ~
 
   Golpilolz\CsvOm\Om\Event\EventManager:
     alias: golpilolz_csv_om.event_manager

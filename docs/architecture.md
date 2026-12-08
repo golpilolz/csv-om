@@ -15,7 +15,7 @@ Controller / service
    UnitOfWork  ◄──────────── delegates findBy / count
    (identity map, entity states, dirty checking)
         │            │
-        │            └─► Table (indexed file: row offsets, rows read on demand; per-field canonical/value columns built lazily)
+        │            └─► Table (indexed file: mapped cells in memory within the budget, else row offsets and rows read on demand; per-field canonical/value columns built lazily)
         ▼
  MetadataFactory ─► ClassMetadata / FieldMapping     TypeConverter     ObjectHydrator
  (reads attributes)  (cached, one per class)        (cell ↔ PHP)      (row ↔ object)
@@ -45,8 +45,12 @@ Controller / service
 ## Lifecycle of a request
 
 **Read.** `find()` / `findBy()` → `UnitOfWork` loads the entity's file once through `CsvStorage` into a
-`Table`, validating every row with `TypeConverter` (only each row's byte offset is kept, in a `RowIndex`; rows are read back from the file through `CsvStream`) and hydrating objects with
-`ObjectHydrator`. Filters and sorts derive one field's canonical strings / PHP values for all rows on first use and
+`Table`, validating every row with `TypeConverter` (each row's byte offset is kept in a `RowIndex`, with the cells of its mapped
+columns while the table fits in `max_cached_cells`, so the file is read once; over the budget, or for unmapped columns
+when a changed row is written back, rows are read again from the file through `CsvStream`) and hydrating objects with
+`ObjectHydrator`. With a `cache` pool configured, the scan of each file within the budget (ids, offsets, mapped
+cells) is stored under its content hash, and a later request with an unchanged file only hashes it instead of
+parsing and validating it again. Filters and sorts derive one field's canonical strings / PHP values for all rows on first use and
 cache them in the `Table` (dropped, with the whole `Table`, when a flush rewrites the file). Objects
 go in the identity map keyed by canonical id, so later reads return the same instance.
 

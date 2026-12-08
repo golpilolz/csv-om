@@ -99,6 +99,22 @@ final class CsvStorageTest extends TestCase
         self::assertSame($rows[0], $stream->rowAt($offsets[0]));
     }
 
+    public function testRecordsCanPickColumns(): void
+    {
+        $this->put('w.csv', "id,a,b,c\n1,x,y,z\n2,,v,w\n");
+        $stream = $this->storage->open('w.csv');
+
+        // Header order, whatever the order asked; unknown columns are ignored.
+        self::assertSame(
+            [['id' => '1', 'c' => 'z'], ['id' => '2', 'c' => 'w']],
+            array_values(iterator_to_array($stream->records(['c', 'id', 'nope']))),
+        );
+
+        $this->put('short.csv', "id,a\n1,x\n2\n");
+        $this->expectException(StorageException::class);
+        iterator_to_array($this->storage->open('short.csv')->records(['id']));
+    }
+
     public function testOpenReportsMalformedRecordsAndMissingFiles(): void
     {
         $this->put('bad.csv', "id,name\n1,a\n2\n");

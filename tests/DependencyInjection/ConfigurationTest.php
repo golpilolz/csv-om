@@ -20,7 +20,7 @@ final class ConfigurationTest extends TestCase
     public function testDefaults(): void
     {
         self::assertSame(
-            ['directory' => '%kernel.project_dir%/csv', 'delimiter' => ',', 'enclosure' => '"'],
+            ['directory' => '%kernel.project_dir%/csv', 'delimiter' => ',', 'enclosure' => '"', 'max_cached_cells' => 250_000, 'cache' => null],
             $this->process([]),
         );
     }
@@ -28,8 +28,8 @@ final class ConfigurationTest extends TestCase
     public function testOverridesAreMerged(): void
     {
         self::assertSame(
-            ['directory' => '/data', 'delimiter' => ';', 'enclosure' => "'"],
-            $this->process(['directory' => '/data'], ['delimiter' => ';', 'enclosure' => "'"]),
+            ['directory' => '/data', 'delimiter' => ';', 'enclosure' => "'", 'max_cached_cells' => 0, 'cache' => 'cache.app'],
+            $this->process(['directory' => '/data'], ['delimiter' => ';', 'enclosure' => "'", 'max_cached_cells' => 0, 'cache' => 'cache.app']),
         );
     }
 
@@ -48,5 +48,7 @@ final class ConfigurationTest extends TestCase
         yield 'long delimiter' => [['delimiter' => ';;'], 'delimiter must be a single character'];
         yield 'empty enclosure' => [['enclosure' => ''], 'enclosure must be a single character'];
         yield 'unknown option' => [['dir' => '/data'], 'Unrecognized option "dir"'];
+        yield 'negative cell budget' => [['max_cached_cells' => -1], 'Should be greater than or equal to 0'];
+        yield 'empty cache service id' => [['cache' => ''], 'cannot contain an empty value'];
     }
 }

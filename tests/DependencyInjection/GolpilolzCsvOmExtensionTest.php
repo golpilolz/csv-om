@@ -13,6 +13,7 @@ use Golpilolz\CsvOm\Om\ObjectManagerInterface;
 use Golpilolz\CsvOm\Om\Repository\RepositoryInterface;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Reference;
 
 final class GolpilolzCsvOmExtensionTest extends TestCase
 {
@@ -48,6 +49,30 @@ final class GolpilolzCsvOmExtensionTest extends TestCase
             ['$directory' => '/data', '$delimiter' => ';', '$enclosure' => '"'],
             $container->getDefinition('golpilolz_csv_om.storage')->getArguments(),
         );
+    }
+
+    public function testCellBudgetIsPassedToObjectManager(): void
+    {
+        $container = new ContainerBuilder();
+        (new GolpilolzCsvOmExtension())->load([['max_cached_cells' => 1000]], $container);
+        self::assertSame(1000, $container->getDefinition('golpilolz_csv_om.object_manager')->getArgument('$maxCachedCells'));
+
+        $container = new ContainerBuilder();
+        (new GolpilolzCsvOmExtension())->load([], $container);
+        self::assertSame(250_000, $container->getDefinition('golpilolz_csv_om.object_manager')->getArgument('$maxCachedCells'));
+    }
+
+    public function testCachePoolIsPassedToObjectManager(): void
+    {
+        $container = new ContainerBuilder();
+        (new GolpilolzCsvOmExtension())->load([['cache' => 'cache.app']], $container);
+        $cache = $container->getDefinition('golpilolz_csv_om.object_manager')->getArgument('$cache');
+        self::assertInstanceOf(Reference::class, $cache);
+        self::assertSame('cache.app', (string) $cache);
+
+        $container = new ContainerBuilder();
+        (new GolpilolzCsvOmExtension())->load([], $container);
+        self::assertNull($container->getDefinition('golpilolz_csv_om.object_manager')->getArgument('$cache'));
     }
 
     public function testRepositoriesAreAutoconfigured(): void

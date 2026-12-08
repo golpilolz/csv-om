@@ -7,9 +7,10 @@ namespace Golpilolz\CsvOm\Om;
 /**
  * In-memory content of one entity file, as loaded. Internal to the unit of work.
  *
- * Rows stay on disk: only their byte offsets are kept ({@see RowIndex}). Converted values are derived on demand,
- * one field at a time, and cached per field ({@see self::$canonicalColumns}, {@see self::$valueColumns}), so a big
- * file costs a few dozen bytes per row plus the fields that queries actually use.
+ * The cells of the mapped columns are kept in memory within the unit of work's budget, so the file is read once;
+ * unmapped cells stay on disk, behind byte offsets ({@see RowIndex}). Over the budget only offsets are kept and rows
+ * are read back on demand, so a big file costs a few dozen bytes per row. Converted values are derived on demand,
+ * one field at a time, and cached per field ({@see self::$canonicalColumns}, {@see self::$valueColumns}).
  *
  * @internal
  */
@@ -30,8 +31,8 @@ final class Table
     /**
      * @param list<TableFile> $files the files read, in the order their rows come: one for a file entity (even
      *        when it does not exist yet), the matching files for a directory entity
-     * @param RowIndex $rows raw cells (mapped and extra columns) as read, by canonical id, in file order; rows are
-     *        read from the files on demand
+     * @param RowIndex $rows raw cells as read, by canonical id, in file order: mapped cells from memory when kept,
+     *        whole rows (mapped and extra columns) read from the files on demand
      * @param string $listing version of the list of files of a directory entity, empty for a file entity
      */
     public function __construct(

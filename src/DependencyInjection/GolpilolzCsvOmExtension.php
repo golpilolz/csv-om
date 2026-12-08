@@ -14,6 +14,7 @@ use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Extension\Extension;
 use Symfony\Component\DependencyInjection\Loader\YamlFileLoader;
+use Symfony\Component\DependencyInjection\Reference;
 
 final class GolpilolzCsvOmExtension extends Extension
 {
@@ -28,6 +29,9 @@ final class GolpilolzCsvOmExtension extends Extension
             ->setArgument('$directory', $config['directory'])
             ->setArgument('$delimiter', $config['delimiter'])
             ->setArgument('$enclosure', $config['enclosure']);
+        $container->getDefinition('golpilolz_csv_om.object_manager')
+            ->setArgument('$maxCachedCells', $config['max_cached_cells'])
+            ->setArgument('$cache', $config['cache'] === null ? null : new Reference($config['cache']));
 
         // make:csv-entity, only when symfony/maker-bundle is installed
         if (class_exists(AbstractMaker::class)) {

@@ -12,6 +12,7 @@ use Golpilolz\CsvOm\Om\Metadata\MetadataFactory;
 use Golpilolz\CsvOm\Om\Repository\RepositoryInterface;
 use Golpilolz\CsvOm\Om\Type\TypeConverter;
 use Golpilolz\CsvOm\Storage\CsvStorageInterface;
+use Psr\Cache\CacheItemPoolInterface;
 use Psr\Container\ContainerInterface;
 
 // Implements the deprecated interface too, so existing type-hints keep receiving this service.
@@ -26,6 +27,9 @@ final class ObjectManager implements CSVObjectManagerInterface
 
     /**
      * @param ContainerInterface|null $repositoryLocator repository services keyed by repository class
+     * @param int $maxCachedCells memory budget of one loaded file, in cells (rows x mapped columns), see
+     *        {@see UnitOfWork::__construct()}
+     * @param CacheItemPoolInterface|null $cache keeps file scans across requests, see {@see UnitOfWork::__construct()}
      */
     public function __construct(
         CsvStorageInterface $storage,
@@ -33,11 +37,13 @@ final class ObjectManager implements CSVObjectManagerInterface
         ?TypeConverter $converter = null,
         private readonly ?ContainerInterface $repositoryLocator = null,
         ?EventManager $eventManager = null,
+        int $maxCachedCells = UnitOfWork::DEFAULT_MAX_CACHED_CELLS,
+        ?CacheItemPoolInterface $cache = null,
     ) {
         $converter ??= new TypeConverter();
         $this->metadataFactory = $metadataFactory ?? new MetadataFactory();
         $this->eventManager = $eventManager ?? new EventManager();
-        $this->unitOfWork = new UnitOfWork($storage, new ObjectHydrator($converter), $converter, $this->metadataFactory, $this->eventManager, $this);
+        $this->unitOfWork = new UnitOfWork($storage, new ObjectHydrator($converter), $converter, $this->metadataFactory, $this->eventManager, $this, $maxCachedCells, $cache);
     }
 
     public function find(string $className, mixed $id): ?object

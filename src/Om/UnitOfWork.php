@@ -30,7 +30,10 @@ use Golpilolz\CsvOm\Om\Query\Expression;
 use Golpilolz\CsvOm\Om\Query\Operator;
 use Golpilolz\CsvOm\Om\Type\TypeConverter;
 use Golpilolz\CsvOm\Storage\CsvStorageInterface;
+use Golpilolz\CsvOm\Storage\CsvStream;
 use Golpilolz\CsvOm\Storage\Fingerprint;
+use Psr\Cache\CacheItemInterface;
+use Psr\Cache\CacheItemPoolInterface;
 
 /**
  * Loads entity files on demand, keeps the identity map and writes changes back on flush().
@@ -66,6 +69,20 @@ final class UnitOfWork
     /** @var array<string, \ReflectionMethod> "Class::method" => entity callback */
     private array $callbackReflections = [];
 
+    /** Default of {@see self::$maxCachedCells}: about 50 MB (~200 bytes per cell). */
+    public const int DEFAULT_MAX_CACHED_CELLS = 250_000;
+
+    /** Version of the cached scans: bump it when what a scan stores, or how cells are validated or ids canonicalized, changes. */
+    private const int SCAN_CACHE_VERSION = 1;
+
+    /**
+     * @param int $maxCachedCells memory budget of one loaded table, in cells (rows x mapped columns): within it the
+     *        mapped cells are kept, so a file is read once; above it only row offsets are kept and rows are read
+     *        back from the file on demand. 0 never keeps cells.
+     * @param CacheItemPoolInterface|null $cache keeps the scan of each file (ids, row offsets, mapped cells) across
+     *        requests, keyed by the file's content hash and the entity's mapping, so an unchanged file is not parsed
+     *        again; only files within the cell budget are cached
+     */
     public function __construct(
         private readonly CsvStorageInterface $storage,
         private readonly ObjectHydrator $hydrator,
@@ -73,6 +90,8 @@ final class UnitOfWork
         ?MetadataFactory $metadataFactory = null,
         private readonly ?EventManager $eventManager = null,
         private readonly ?ObjectManagerInterface $objectManager = null,
+        private readonly int $maxCachedCells = self::DEFAULT_MAX_CACHED_CELLS,
+        private readonly ?CacheItemPoolInterface $cache = null,
     ) {
         $this->metadataFactory = $metadataFactory ?? new MetadataFactory();
     }
@@ -98,7 +117,7 @@ final class UnitOfWork
             return null;
         }
 
-        return $this->materialize($metadata, $canonicalId, $table->rows[$canonicalId]);
+        return $this->materialize($metadata, $canonicalId, $table->rows->cells($canonicalId));
     }
 
     /**
@@ -127,7 +146,7 @@ final class UnitOfWork
         $objects = [];
         foreach ($ids as $id) {
             $id = (string) $id;
-            $objects[] = $this->identityMap[$metadata->className][$id] ?? $this->materialize($metadata, $id, $table->rows[$id]);
+            $objects[] = $this->identityMap[$metadata->className][$id] ?? $this->materialize($metadata, $id, $table->rows->cells($id));
         }
 
         return $objects;
@@ -584,7 +603,7 @@ final class UnitOfWork
             } else {
                 $path = $table->fileOfRow($id)->path;
                 $this->assertSourceFileUnchanged($metadata, $object, $id, $path);
-                $original = $table->rows[$id];
+                $original = $table->rows->cells($id);
                 if ($this->sameValues($metadata, $cells, $original)) {
                     continue;
                 }
@@ -599,8 +618,8 @@ final class UnitOfWork
                     }
                 }
                 $events[] = [Events::POST_UPDATE, $object];
-                // Keep unmapped cells as read; replace mapped ones.
-                $raw = $original;
+                // Keep unmapped cells as read (whole row, from the file); replace mapped ones.
+                $raw = $table->rows[$id];
             }
 
             foreach ($cells as $column => $value) {
@@ -685,6 +704,11 @@ final class UnitOfWork
             return new Table([new TableFile($metadata->file, $metadata->getColumnNames(), [], Fingerprint::MISSING)], new RowIndex());
         }
 
+        $columns = $metadata->getColumnNames();
+        // Mapped cells are kept while the table fits in the memory budget, so the file is read only once.
+        $maxRows = intdiv($this->maxCachedCells, max(1, count($columns)));
+        $cells = $maxRows > 0 ? [] : null;
+
         $files = [];
         $streams = [];
         $fileIds = [];
@@ -702,12 +726,14 @@ final class UnitOfWork
                 ));
             }
 
+            // A file within the budget is scanned once and its scan cached: later requests skip parsing it.
+            $cacheItem = $maxRows > 0 ? $this->scanCacheItem($metadata, $path, $stream) : null;
+            $cached = $cacheItem?->isHit() ? $cacheItem->get() : null;
+            $scan = $cacheItem !== null && $cached === null ? ['ids' => [], 'offsets' => [], 'cells' => []] : null;
+
             $ids = [];
             $index = 0;
-            foreach ($stream->records() as $offset => $raw) {
-                // Every row is converted once, now, so invalid data is reported on first use; only the byte
-                // offset of the row is kept, which keeps the memory of big files low.
-                $id = $this->validateRow($metadata, $raw);
+            foreach ($cached !== null ? self::cachedRows($cached) : $this->scannedRows($metadata, $stream, $columns) as $offset => [$id, $raw]) {
                 if (isset($offsets[$id])) {
                     throw new StorageException(sprintf(
                         'CSV file "%s" of entity "%s" has duplicate id "%s" (data row %d)%s.',
@@ -721,6 +747,23 @@ final class UnitOfWork
                 $offsets[$id] = $offset;
                 $ids[] = $id;
                 ++$index;
+                if ($cells !== null) {
+                    $cells[$id] = $raw;
+                    if (count($cells) > $maxRows) {
+                        $cells = null;
+                    }
+                }
+                if ($scan !== null) {
+                    $scan['ids'][] = $id;
+                    $scan['offsets'][] = $offset;
+                    $scan['cells'][] = $raw;
+                    if (count($scan['ids']) > $maxRows) {
+                        $scan = null; // this file alone is over the budget: not cached
+                    }
+                }
+            }
+            if ($cacheItem !== null && $scan !== null) {
+                $this->cache?->save($cacheItem->set($scan));
             }
 
             $files[] = new TableFile($path, $stream->header, array_values(array_diff($stream->header, $metadata->getColumnNames())), $stream->fingerprint);
@@ -730,9 +773,66 @@ final class UnitOfWork
 
         return new Table(
             $files,
-            new RowIndex($offsets, $streams, $fileIds),
+            new RowIndex($offsets, $streams, $fileIds, $cells),
             $metadata->isDirectory() ? $this->listingKey($paths) : '',
         );
+    }
+
+    /**
+     * Rows of a file as it is read: every row is converted once, now, so invalid data is reported on first use.
+     *
+     * @param list<string> $columns mapped columns, the only ones kept
+     * @return \Generator<int, array{string, array<string, string>}> byte offset => [canonical id, mapped cells]
+     */
+    private function scannedRows(ClassMetadata $metadata, CsvStream $stream, array $columns): \Generator
+    {
+        foreach ($stream->records($columns) as $offset => $raw) {
+            yield $offset => [$this->validateRow($metadata, $raw), $raw];
+        }
+    }
+
+    /**
+     * Rows of a cached scan (already validated when it was made), like {@see self::scannedRows()}.
+     *
+     * @param array{ids: list<string>, offsets: list<int>, cells: list<array<string, string>>} $scan
+     * @return \Generator<int, array{string, array<string, string>}>
+     */
+    private static function cachedRows(array $scan): \Generator
+    {
+        foreach ($scan['ids'] as $i => $id) {
+            yield $scan['offsets'][$i] => [$id, $scan['cells'][$i]];
+        }
+    }
+
+    /**
+     * Cache item of the scan of a file: keyed by its content (not its fingerprint: an edit made outside the bundle
+     * within the same second, keeping the size, must not be served stale) and by everything that decides how its
+     * rows are read and converted. Null without a cache, or when the file changed while it was being hashed.
+     */
+    private function scanCacheItem(ClassMetadata $metadata, string $path, CsvStream $stream): ?CacheItemInterface
+    {
+        if ($this->cache === null) {
+            return null;
+        }
+        $contentHash = $stream->contentHash();
+        if ($contentHash === null) {
+            return null;
+        }
+
+        $mapping = [];
+        foreach ($metadata->columnMappings as $field => $column) {
+            $mapping[] = [$field, $column->columnName, $column->type, $column->nullable, $column->enumType, $column->format];
+        }
+
+        return $this->cache->getItem('csv_om.scan.' . hash('xxh128', serialize([
+            self::SCAN_CACHE_VERSION,
+            $metadata->className,
+            $metadata->getIdColumn(),
+            $mapping,
+            $stream->header,
+            $path,
+            $contentHash,
+        ])));
     }
 
     /**
@@ -797,7 +897,7 @@ final class UnitOfWork
 
         $mapping = $metadata->columnMappings[$field];
         $column = [];
-        foreach ($table->rows as $id => $raw) {
+        foreach ($table->rows->allCells() as $id => $raw) {
             $column[$id] = $this->canonicalCell($metadata, $mapping, $raw[$mapping->columnName]);
         }
 
@@ -817,7 +917,7 @@ final class UnitOfWork
 
         $mapping = $metadata->columnMappings[$field];
         $column = [];
-        foreach ($table->rows as $id => $raw) {
+        foreach ($table->rows->allCells() as $id => $raw) {
             $column[$id] = $this->converter->toPhp($raw[$mapping->columnName], $mapping);
         }
 

@@ -7,8 +7,11 @@ namespace Golpilolz\CsvOm\Om;
 use Golpilolz\CsvOm\Storage\CsvStream;
 
 /**
- * The rows of a loaded file, by canonical id, without holding their cells in memory: only the byte offset of
- * each row is kept, and a row is read from the file when it is needed. Read-only. Internal to the unit of work.
+ * The rows of a loaded file, by canonical id. The byte offset of each row is always kept; the cells of the mapped
+ * columns are kept too when the unit of work's memory budget allows it ({@see self::cells()}), so reads never go
+ * back to the file. Whole rows (unmapped columns included) are read from the file when needed
+ * ({@see self::offsetGet()}): to write a changed row back, or for {@see UnitOfWork::getOriginalRow()}.
+ * Read-only. Internal to the unit of work.
  *
  * @implements \ArrayAccess<int|string, array<string, string>>
  * @implements \IteratorAggregate<int|string, array<string, string>>
@@ -25,11 +28,14 @@ final readonly class RowIndex implements \ArrayAccess, \Countable, \IteratorAggr
      *        (files in order, rows in file order)
      * @param list<CsvStream> $streams the files
      * @param list<list<int|string>> $fileIds ids of the rows of each file, in file order
+     * @param array<int|string, array<string, string>>|null $mappedCells canonical id => cells of the mapped columns,
+     *        in the order of $offsets; null when they were not kept (over the memory budget)
      */
     public function __construct(
         private array $offsets = [],
         private array $streams = [],
         private array $fileIds = [],
+        private ?array $mappedCells = null,
     ) {
         $fileOf = [];
         if (count($streams) > 1) {
@@ -56,6 +62,35 @@ final readonly class RowIndex implements \ArrayAccess, \Countable, \IteratorAggr
     public function fileIndex(int|string $id): int
     {
         return $this->fileOf[$id] ?? 0;
+    }
+
+    /**
+     * Whether the cells of the mapped columns are held in memory.
+     */
+    public function keepsCells(): bool
+    {
+        return $this->mappedCells !== null;
+    }
+
+    /**
+     * The cells of the mapped columns of a row: from memory when kept, else the whole row read from the file
+     * (a superset: callers only read mapped columns).
+     *
+     * @return array<string, string>
+     */
+    public function cells(int|string $id): array
+    {
+        return $this->mappedCells[$id] ?? $this->offsetGet($id);
+    }
+
+    /**
+     * The cells of the mapped columns of every row, in file order (see {@see self::cells()}).
+     *
+     * @return iterable<int|string, array<string, string>>
+     */
+    public function allCells(): iterable
+    {
+        return $this->mappedCells ?? $this->getIterator();
     }
 
     public function offsetExists(mixed $offset): bool

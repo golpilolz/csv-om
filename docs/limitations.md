@@ -1,9 +1,12 @@
 # Limitations
 
 - **Row index in memory.** CSV has no indexes, so a file is scanned once per object manager (per request) and
-  every row is validated. Rows are not kept: only the byte offset of each one is (a few dozen bytes per row), and
-  a row is read from the file when an object is built from it. A 160 MB file of 2 million rows runs within a
-  256 MB `memory_limit`, but the scan takes seconds. Converted values are derived per field, on demand, when a
+  every row is validated. While rows x mapped columns stays within `max_cached_cells` (default 250,000 cells,
+  ~50 MB), the mapped cells are kept and the file is not read again; unmapped columns are never kept. Bigger files
+  keep only the byte offset of each row (a few dozen bytes per row) and rows are read from the file again when an
+  object is built or a field is first filtered or sorted on. A 160 MB file of 2 million rows runs within a
+  256 MB `memory_limit` that way, but the scans take seconds. The `cache` option spares the scan of unchanged files
+  across requests, for files within the budget only. Converted values are derived per field, on demand, when a
   query filters or sorts on it, and kept for the request. `findAll()` and wide queries still build one object
   per matching row, so they need memory in proportion to the result. A cell with an unclosed quote swallows the
   rest of the file as one value.

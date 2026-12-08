@@ -74,12 +74,16 @@ final class CsvStream
      * Every data row, keyed by its byte offset, in file order. Uses its own file handle, so it can be
      * iterated while {@see self::rowAt()} is called.
      *
+     * @param list<string>|null $columns only these columns (in header order), every column when null; picking a
+     *        few columns of a wide file avoids building one big array per row
      * @return \Generator<int, array<string, string>>
      *
      * @throws ConcurrentModificationException when the file was replaced since the stream was opened
      */
-    public function records(): \Generator
+    public function records(?array $columns = null): \Generator
     {
+        $pick = $columns === null ? null : array_intersect_key(array_flip($this->header), array_flip($columns));
+
         $handle = $this->openHandle($this->dataStart);
         // The row offsets belong to the file this stream was opened on: if it was replaced, pairing them with
         // the rows of the new file would mix up the data.
@@ -102,8 +106,32 @@ final class CsvStream
                     continue;
                 }
                 ++$row;
-                yield $offset => $this->combine($record, $count, $row);
+                yield $offset => $pick === null ? $this->combine($record, $count, $row) : $this->pick($record, $count, $row, $pick);
             }
+        } finally {
+            fclose($handle);
+        }
+    }
+
+    /**
+     * Hash of the file's content, read through a new handle; null when the path now holds another file than the
+     * one this stream was opened on (replaced in between), so the hash would not describe the stream's rows.
+     */
+    public function contentHash(): ?string
+    {
+        // Every byte, BOM included (not openHandle(), which skips it): a BOM shifts the row offsets.
+        $handle = @fopen($this->path, 'rb');
+        if ($handle === false) {
+            throw StorageException::unreadable($this->path);
+        }
+        try {
+            if (Fingerprint::statKey(fstat($handle)) !== $this->statKey) {
+                return null;
+            }
+            $context = hash_init('xxh128');
+            hash_update_stream($context, $handle);
+
+            return hash_final($context);
         } finally {
             fclose($handle);
         }
@@ -138,6 +166,27 @@ final class CsvStream
         }
 
         return array_combine($this->header, array_map(static fn (?string $v): string => $v ?? '', $record));
+    }
+
+    /**
+     * Some cells of a record, checked like {@see self::combine()}.
+     *
+     * @param array<int, string|null> $record
+     * @param array<string, int> $pick column => index in the header
+     * @return array<string, string>
+     */
+    private function pick(array $record, int $count, int $row, array $pick): array
+    {
+        if (count($record) !== $count) {
+            throw StorageException::invalidRecord($this->path, $row + 1, $count, count($record));
+        }
+
+        $cells = [];
+        foreach ($pick as $column => $index) {
+            $cells[$column] = $record[$index] ?? '';
+        }
+
+        return $cells;
     }
 
     /**

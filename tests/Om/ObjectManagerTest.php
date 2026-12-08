@@ -318,4 +318,47 @@ final class ObjectManagerTest extends TestCase
 
         self::assertSame(1, $repository->count(), 'the table is cached for the lifetime of the object manager');
     }
+
+    public function testMappedCellsAreKeptWithinTheBudget(): void
+    {
+        $repository = $this->om->getRepository(Book::class);
+        self::assertSame(4, $repository->count());
+        self::assertTrue($this->om->getUnitOfWork()->getTable($this->om->getClassMetadata(Book::class))->rows->keepsCells());
+
+        // Same file, other content: reading rows back from it would fail. Within the budget, reads never do.
+        file_put_contents($this->dir . '/library/books.csv', "not;a;book\n");
+
+        self::assertSame(['Dune', 'Foundation', 'Hyperion', 'Neuromancer'], self::titles($repository->findBy([], ['title' => 'ASC'])));
+        self::assertSame(['Hyperion'], self::titles($repository->findBy(['status' => BookStatus::Draft])));
+        self::assertSame(7.5, (new \ReflectionProperty(Book::class, 'price'))->getValue($this->om->find(Book::class, 7)));
+    }
+
+    /** @return iterable<string, array{int}> */
+    public static function provideBudgetsTooSmallForBooks(): iterable
+    {
+        // 4 rows x 9 mapped columns = 36 cells.
+        yield 'never keep cells' => [0];
+        yield 'fewer cells than one row' => [5];
+        yield 'room for 3 of the 4 rows' => [35];
+    }
+
+    #[DataProvider('provideBudgetsTooSmallForBooks')]
+    public function testOverTheBudgetRowsAreReadFromTheFile(int $maxCachedCells): void
+    {
+        $om = new ObjectManager(new CsvStorage($this->dir), maxCachedCells: $maxCachedCells);
+        $repository = $om->getRepository(Book::class);
+
+        self::assertSame(['Dune', 'Foundation', 'Hyperion', 'Neuromancer'], self::titles($repository->findBy([], ['title' => 'ASC'])));
+        self::assertSame(['Hyperion'], self::titles($repository->findBy(['status' => BookStatus::Draft])));
+        self::assertFalse($om->getUnitOfWork()->getTable($om->getClassMetadata(Book::class))->rows->keepsCells());
+    }
+
+    public function testExactBudgetKeepsCells(): void
+    {
+        $om = new ObjectManager(new CsvStorage($this->dir), maxCachedCells: 36);
+        $om->getRepository(Book::class)->count();
+
+        self::assertTrue($om->getUnitOfWork()->getTable($om->getClassMetadata(Book::class))->rows->keepsCells());
+        self::assertSame('978-0441', $om->getUnitOfWork()->getOriginalRow($om->getClassMetadata(Book::class), 10)['isbn'], 'whole rows still come from the file');
+    }
 }
